@@ -2,7 +2,7 @@
   "name": "pi-accent-user-message",
   "version": "0.1.0",
   "type": "module",
-  "description": "A light Pi theme with dark user messages on a pale blue background, including pi-tidy-compatible rendering.",
+  "description": "A light Pi theme with dark user messages on a warm sand background, including pi-tidy-compatible rendering.",
   "license": "MIT",
   "keywords": [
     "pi-package",
