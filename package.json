@@ -1,0 +1,15 @@
+{
+  "name": "pi-accent-user-message",
+  "version": "0.1.0",
+  "description": "A light Pi theme with high-contrast purple user messages on a warm neutral background.",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "pi-theme"
+  ],
+  "pi": {
+    "themes": [
+      "./themes/*.json"
+    ]
+  }
+}
