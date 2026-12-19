@@ -1,0 +1,86 @@
+import { UserMessageComponent, type ExtensionAPI, type Theme } from "@earendil-works/pi-coding-agent";
+
+const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
+
+const THEME_NAME = "pi-accent-user-message-light";
+const PATCH_STATE = Symbol.for("pi-accent-user-message:user-message-render-patch");
+const OSC133_PREFIX_RE = /^(?:\x1b\]133;[ABC]\x07)+/;
+const OSC133_SUFFIX_RE = /(?:\x1b\]133;[ABC]\x07)+$/;
+const BG_FILL_RE = /\x1b\[48;[0-9;]*m|\x1b\[(?:4[0-7]|10[0-7])m/g;
+const BG_RESET_RE = /\x1b\[49m/g;
+
+interface ThemeBackground {
+	bg(color: "userMessageBg", text: string): string;
+}
+
+interface PatchState {
+	originalRender: UserMessageComponent["render"];
+	wrappedRender: UserMessageComponent["render"];
+}
+
+type PatchedPrototype = UserMessageComponent & {
+	[PATCH_STATE]?: PatchState;
+};
+
+function isTerminalImage(line: string): boolean {
+	return line.includes("\x1b_G") || line.includes("\x1b]1337;File=");
+}
+
+function getCurrentTheme(): Theme | undefined {
+	return (globalThis as typeof globalThis & Record<symbol, Theme | undefined>)[THEME_KEY];
+}
+
+/** Reapply one uniform background after pi-tidy strips Pi's original fills. */
+export function restoreUserMessageBackground(
+	lines: readonly string[],
+	currentTheme: ThemeBackground,
+): string[] {
+	return lines.map((line) => {
+		if (!line || isTerminalImage(line)) return line;
+
+		const prefix = line.match(OSC133_PREFIX_RE)?.[0] ?? "";
+		const afterPrefix = line.slice(prefix.length);
+		const suffix = afterPrefix.match(OSC133_SUFFIX_RE)?.[0] ?? "";
+		const contentEnd = suffix ? afterPrefix.length - suffix.length : afterPrefix.length;
+		const content = afterPrefix.slice(0, contentEnd);
+		if (!content) return line;
+		const withoutBackground = content.replace(BG_FILL_RE, "").replace(BG_RESET_RE, "");
+		return prefix + currentTheme.bg("userMessageBg", withoutBackground) + suffix;
+	});
+}
+
+/**
+ * Wrap the current renderer, which may already be pi-tidy's frame renderer.
+ * Reload replaces our previous wrapper instead of stacking another copy.
+ */
+export function installUserMessageBackground(): void {
+	const proto = UserMessageComponent.prototype as PatchedPrototype;
+	const previousPatch = proto[PATCH_STATE];
+	const currentRender = proto.render;
+	// Reload unwraps our own topmost wrapper. If pi-tidy wrapped us later,
+	// wrap its renderer instead of bypassing it with our old originalRender.
+	const originalRender =
+		previousPatch?.wrappedRender === currentRender ? previousPatch.originalRender : currentRender;
+
+	const wrappedRender = function (this: UserMessageComponent, width: number): readonly string[] {
+		const lines = originalRender.call(this, width);
+		const currentTheme = getCurrentTheme();
+		if (currentTheme?.name !== THEME_NAME) return lines;
+		return restoreUserMessageBackground(lines, currentTheme);
+	};
+
+	proto.render = wrappedRender;
+	Object.defineProperty(proto, PATCH_STATE, {
+		value: { originalRender, wrappedRender } satisfies PatchState,
+		configurable: true,
+		writable: true,
+	});
+}
+
+export default function (pi: ExtensionAPI): void {
+	// All extension factories have run when session_start fires, so pi-tidy's
+	// renderer is already installed regardless of package configuration order.
+	pi.on("session_start", () => {
+		installUserMessageBackground();
+	});
+}

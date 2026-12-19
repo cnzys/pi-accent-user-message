@@ -12,6 +12,12 @@
 Pi 1.10.0 没有单独设置行内代码背景的主题字段，因此用户消息中的行内代码与消息正文使用相同背景。
 `mdCode` 也会改变其他消息中行内代码的前景色。
 
+## pi-tidy 兼容
+
+`pi-tidy` 绘制用户消息边框时会移除原来的背景填充。包内附带一个兼容扩展，在边框渲染完成后
+重新应用 `userMessageBg`，并保留时间、图标、边框和终端图片。扩展只在此主题激活时生效，
+切换到其他主题后不会改变它们的背景。
+
 ## 安装
 
 ```bash
@@ -38,7 +44,15 @@ pi --use-theme pi-accent-user-message-light
 未设置 `theme` 时，Pi 默认使用随终端外观动态调整的 `system` 主题。启用这个静态浅色主题后，
 用户消息和其他界面都使用主题中的静态颜色，不再跟随 `system` 动态调整。
 
-## 检查主题文件
+## 开发检查
+
+```bash
+npm install
+npm test
+npm run typecheck
+```
+
+检查主题 JSON：
 
 ```bash
 node -e "JSON.parse(require('fs').readFileSync('themes/pi-accent-user-message-light.json', 'utf8'))"

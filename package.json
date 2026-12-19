@@ -1,15 +1,37 @@
 {
   "name": "pi-accent-user-message",
   "version": "0.1.0",
-  "description": "A light Pi theme with high-contrast purple user messages on a warm neutral background.",
+  "type": "module",
+  "description": "A light Pi theme with purple user messages on a blue-gray background, including pi-tidy-compatible rendering.",
   "license": "MIT",
   "keywords": [
     "pi-package",
     "pi-theme"
   ],
+  "files": [
+    "extensions",
+    "themes"
+  ],
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
   "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ],
     "themes": [
       "./themes/*.json"
     ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@types/node": "^24.0.0",
+    "pi-tidy": "^0.14.2",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
   }
 }

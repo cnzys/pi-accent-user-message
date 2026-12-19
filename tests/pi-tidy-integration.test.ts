@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
+import {
+	getMarkdownTheme,
+	Theme,
+	UserMessageComponent,
+} from "@earendil-works/pi-coding-agent";
+import { patchContainerBoxes } from "pi-tidy";
+import { installUserMessageBackground } from "../extensions/index.ts";
+
+const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
+const EXPECTED_BACKGROUND = "\x1b[48;2;224;231;235m";
+const USER_MESSAGE_TIME = Symbol.for("pi-tidy:user-message-time");
+const OSC133_ZONE_START = "\x1b]133;A\x07";
+const OSC133_SUFFIX = "\x1b]133;B\x07\x1b]133;C\x07";
+
+test("restores userMessageBg after the real pi-tidy renderer strips it", () => {
+	const currentTheme = new Theme(
+		{
+			userMessageText: "#705aae",
+			borderMuted: "#538caf",
+			muted: "#697175",
+			dim: "#697175",
+			text: "#303030",
+			thinkingXhigh: "#705aae",
+		} as ConstructorParameters<typeof Theme>[0],
+		{ userMessageBg: "#e0e7eb", selectedBg: "#e0e7eb" } as ConstructorParameters<typeof Theme>[1],
+		"truecolor",
+		{ name: "pi-accent-user-message-light", appearance: "light" },
+	);
+	(globalThis as typeof globalThis & Record<symbol, unknown>)[THEME_KEY] = currentTheme;
+
+	patchContainerBoxes(
+		{ user: "borderMuted", custom: "borderMuted" },
+		{ icons: true, includeUser: true, enabled: true, userTime: true },
+	);
+	const timestamp = new Date();
+	timestamp.setHours(3, 26, 0, 0);
+	const component = new UserMessageComponent(
+		"hello",
+		getMarkdownTheme(),
+		0,
+		[],
+		"message-id",
+		timestamp.toISOString(),
+	);
+	(component as UserMessageComponent & Record<symbol, unknown>)[USER_MESSAGE_TIME] = timestamp.getTime();
+	const tidyLines = component.render(30);
+	const tidyVisible = tidyLines.map(stripVTControlCharacters);
+	assert(tidyLines.every((line) => !line.includes(EXPECTED_BACKGROUND)), JSON.stringify(tidyLines));
+	assert(tidyVisible.some((line) => line.includes("hello")));
+	assert(tidyVisible.some((line) => line.includes("03:26")));
+	assert(tidyLines[0]?.startsWith(OSC133_ZONE_START));
+	assert(tidyLines.at(-1)?.startsWith(OSC133_SUFFIX));
+
+	installUserMessageBackground();
+	const restoredLines = component.render(30);
+	assert(restoredLines.length > 0);
+	assert(restoredLines.every((line) => line.includes(EXPECTED_BACKGROUND)));
+	assert.deepEqual(restoredLines.map(stripVTControlCharacters), tidyVisible);
+	assert(restoredLines[0]?.startsWith(OSC133_ZONE_START));
+	assert(restoredLines.at(-1)?.startsWith(OSC133_SUFFIX));
+});
