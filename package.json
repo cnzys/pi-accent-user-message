@@ -2,7 +2,7 @@
   "name": "pi-accent-user-message",
   "version": "0.1.0",
   "type": "module",
-  "description": "A light Pi theme with Frost Texture user messages and pi-tidy-compatible background rendering.",
+  "description": "A light Pi theme with a warm sand user message background, default light text colors, and pi-tidy-compatible rendering.",
   "license": "MIT",
   "keywords": [
     "pi-package",

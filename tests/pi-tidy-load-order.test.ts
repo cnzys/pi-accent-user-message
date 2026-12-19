@@ -10,18 +10,18 @@ import { patchContainerBoxes } from "pi-tidy";
 import { installUserMessageBackground } from "../extensions/index.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
-const EXPECTED_BACKGROUND = "\x1b[48;2;233;236;239m";
+const EXPECTED_BACKGROUND = "\x1b[48;2;237;227;221m";
 
 test("session_start reinstall stays outermost when pi-tidy loaded later", () => {
 	const currentTheme = new Theme(
 		{
-			userMessageText: "#17203A",
+			userMessageText: "#3b3f41",
 			borderMuted: "#538caf",
 			muted: "#697175",
 			text: "#303030",
 			thinkingXhigh: "#705aae",
 		} as ConstructorParameters<typeof Theme>[0],
-		{ userMessageBg: "#E9ECEF", selectedBg: "#E9ECEF" } as ConstructorParameters<typeof Theme>[1],
+		{ userMessageBg: "#ede3dd", selectedBg: "#ede3dd" } as ConstructorParameters<typeof Theme>[1],
 		"truecolor",
 		{ name: "pi-accent-user-message-light", appearance: "light" },
 	);
