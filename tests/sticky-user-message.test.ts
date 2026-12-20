@@ -206,6 +206,25 @@ test("pins the latest scrolled message, switches with scrolling, and clicks back
 	assert.equal(scrollView.scrollTop, 3);
 });
 
+test("pins pi-tidy's second content row while keeping the jump target at the message start", () => {
+	const lines = [
+		`${USER_START}╭─ 00:13 copy ─────╮`,
+		"│actual user request│",
+		`╰───────────────────╯${END}`,
+		...Array.from({ length: 9 }, (_, index) => `reply ${index}`),
+	];
+	const { tui, scrollView } = createTranscript(lines);
+	scrollView.scrollTo(5);
+	tui.renderNow();
+	const pinned = visibleLine(tui.getScreenLines()[0]);
+	assert(pinned.includes("actual user request"));
+	assert(!pinned.includes("00:13"));
+	assert(!pinned.includes("copy"));
+
+	assert.equal(click(tui), true);
+	assert.equal(scrollView.scrollTop, 0);
+});
+
 test("hides the pinned row while another overlay is active and restores it afterwards", () => {
 	const lines = [
 		`${USER_START}pinned user${END}`,

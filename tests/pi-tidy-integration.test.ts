@@ -9,7 +9,10 @@ import {
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { patchContainerBoxes } from "pi-tidy";
 import { installUserMessageBackground } from "../extensions/index.ts";
-import { installStickyUserMessage } from "../extensions/sticky-user-message.ts";
+import {
+	findScrolledUserMessage,
+	installStickyUserMessage,
+} from "../extensions/sticky-user-message.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const EXPECTED_BACKGROUND = "\x1b[48;2;235;231;228m";
@@ -65,4 +68,8 @@ test("restores userMessageBg after the real pi-tidy renderer strips it", () => {
 	assert(restoredLines[0]?.startsWith(OSC133_ZONE_START));
 	assert(restoredLines[0]?.includes("\x1b_pi-accent-user-message:user\x07"));
 	assert(restoredLines.at(-1)?.startsWith(OSC133_SUFFIX));
+	assert.deepEqual(findScrolledUserMessage([...restoredLines, "reply"], restoredLines.length), {
+		startRow: 0,
+		sourceLine: restoredLines[1],
+	});
 });

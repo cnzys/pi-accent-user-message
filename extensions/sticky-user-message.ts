@@ -1,5 +1,6 @@
 import {
 	compositeTuiLine,
+	stripTerminalSequences,
 	TuiAltScreen,
 	truncateToWidth,
 	visibleWidth,
@@ -113,6 +114,19 @@ function isUserMessageStart(line: string): boolean {
 	return OSC133_START_RE.test(line) && line.includes(USER_MESSAGE_MARKER);
 }
 
+function getUserMessageContentLine(lines: readonly string[], startRow: number): string {
+	const first = lines[startRow]!;
+	const second = lines[startRow + 1];
+	if (
+		second !== undefined &&
+		stripTerminalSequences(first).trimStart().startsWith("╭") &&
+		stripTerminalSequences(second).trimStart().startsWith("│")
+	) {
+		return second;
+	}
+	return first;
+}
+
 /** Find the newest user message whose first row has scrolled above the viewport. */
 export function findScrolledUserMessage(
 	lines: readonly string[],
@@ -126,7 +140,7 @@ export function findScrolledUserMessage(
 	for (let row = Math.min(top - 1, lines.length - 1); row >= 0; row -= 1) {
 		const sourceLine = lines[row];
 		if (sourceLine !== undefined && isUserMessageStart(sourceLine)) {
-			return { startRow: row, sourceLine };
+			return { startRow: row, sourceLine: getUserMessageContentLine(lines, row) };
 		}
 	}
 	return undefined;
