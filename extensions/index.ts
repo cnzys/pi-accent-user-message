@@ -1,4 +1,5 @@
 import { UserMessageComponent, type ExtensionAPI, type Theme } from "@earendil-works/pi-coding-agent";
+import { installStickyUserMessage } from "./sticky-user-message.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
@@ -82,5 +83,6 @@ export default function (pi: ExtensionAPI): void {
 	// renderer is already installed regardless of package configuration order.
 	pi.on("session_start", () => {
 		installUserMessageBackground();
+		installStickyUserMessage();
 	});
 }
