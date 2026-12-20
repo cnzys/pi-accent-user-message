@@ -225,6 +225,25 @@ test("pins pi-tidy's second content row while keeping the jump target at the mes
 	assert.equal(scrollView.scrollTop, 0);
 });
 
+test("pins the second row for pi-tidy rail headers as well", () => {
+	const lines = [
+		`${USER_START}── 00:01 copy ─────`,
+		" actual rail user request ",
+		`──────────────────${END}`,
+		...Array.from({ length: 9 }, (_, index) => `reply ${index}`),
+	];
+	const { tui, scrollView } = createTranscript(lines);
+	scrollView.scrollTo(5);
+	tui.renderNow();
+	const pinned = visibleLine(tui.getScreenLines()[0]);
+	assert(pinned.includes("actual rail user request"));
+	assert(!pinned.includes("00:01"));
+	assert(!pinned.includes("copy"));
+
+	assert.equal(click(tui), true);
+	assert.equal(scrollView.scrollTop, 0);
+});
+
 test("hides the pinned row while another overlay is active and restores it afterwards", () => {
 	const lines = [
 		`${USER_START}pinned user${END}`,

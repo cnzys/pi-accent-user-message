@@ -117,14 +117,21 @@ function isUserMessageStart(line: string): boolean {
 function getUserMessageContentLine(lines: readonly string[], startRow: number): string {
 	const first = lines[startRow]!;
 	const second = lines[startRow + 1];
-	if (
-		second !== undefined &&
-		stripTerminalSequences(first).trimStart().startsWith("╭") &&
-		stripTerminalSequences(second).trimStart().startsWith("│")
-	) {
-		return second;
+	if (second === undefined) return first;
+
+	const firstText = stripTerminalSequences(first).trimStart();
+	const secondText = stripTerminalSequences(second).trimStart();
+	const framedHeader = firstText.startsWith("╭") && secondText.startsWith("│");
+	let railHeader = false;
+	if (firstText.startsWith("─")) {
+		for (let row = startRow + 1; row < lines.length; row += 1) {
+			const line = lines[row]!;
+			if (!line.includes("\x1b]133;B")) continue;
+			railHeader = /^─+$/.test(stripTerminalSequences(line).trim());
+			break;
+		}
 	}
-	return first;
+	return framedHeader || railHeader ? second : first;
 }
 
 /** Find the newest user message whose first row has scrolled above the viewport. */

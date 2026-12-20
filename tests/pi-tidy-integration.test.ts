@@ -20,7 +20,7 @@ const USER_MESSAGE_TIME = Symbol.for("pi-tidy:user-message-time");
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_SUFFIX = "\x1b]133;B\x07\x1b]133;C\x07";
 
-test("restores userMessageBg after the real pi-tidy renderer strips it", () => {
+test("restores userMessageBg and selects content after the real pi-tidy rail renderer", () => {
 	const currentTheme = new Theme(
 		{
 			userMessageText: "#3b3f41",
@@ -38,7 +38,7 @@ test("restores userMessageBg after the real pi-tidy renderer strips it", () => {
 
 	patchContainerBoxes(
 		{ user: "borderMuted", custom: "borderMuted" },
-		{ icons: true, includeUser: true, enabled: true, userTime: true },
+		{ icons: true, includeUser: true, enabled: true, userTime: true, userOpen: true },
 	);
 	const timestamp = new Date();
 	timestamp.setHours(3, 26, 0, 0);
