@@ -2,6 +2,7 @@
 
 为 [Pi](https://github.com/badlogic/pi-mono) 提供独立浅色主题 `pi-accent-user-message-light`。
 主题以 Pi 1.10.0 的内置 `light` 主题为基础，调整用户消息和行内代码的配色。
+已适配 `pi-tidy`：支持在其用户消息边框下恢复背景，并兼容顶部固定行。
 
 ## 配色
 
