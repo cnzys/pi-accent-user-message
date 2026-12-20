@@ -6,6 +6,7 @@ import {
 	Theme,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { patchContainerBoxes } from "pi-tidy";
 import { installUserMessageBackground } from "../extensions/index.ts";
 
@@ -41,5 +42,5 @@ test("session_start reinstall stays outermost when pi-tidy loaded later", () => 
 	installUserMessageBackground();
 	const restoredLines = component.render(30);
 	assert(restoredLines.every((line) => line.includes(EXPECTED_BACKGROUND)));
-	assert.deepEqual(restoredLines.map(stripVTControlCharacters), tidyLines.map(stripVTControlCharacters));
+	assert.deepEqual(restoredLines.map(stripTerminalSequences), tidyLines.map(stripVTControlCharacters));
 });

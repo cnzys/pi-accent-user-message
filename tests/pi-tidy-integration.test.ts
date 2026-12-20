@@ -6,8 +6,10 @@ import {
 	Theme,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { patchContainerBoxes } from "pi-tidy";
 import { installUserMessageBackground } from "../extensions/index.ts";
+import { installStickyUserMessage } from "../extensions/sticky-user-message.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const EXPECTED_BACKGROUND = "\x1b[48;2;235;231;228m";
@@ -55,10 +57,12 @@ test("restores userMessageBg after the real pi-tidy renderer strips it", () => {
 	assert(tidyLines.at(-1)?.startsWith(OSC133_SUFFIX));
 
 	installUserMessageBackground();
+	installStickyUserMessage();
 	const restoredLines = component.render(30);
 	assert(restoredLines.length > 0);
 	assert(restoredLines.every((line) => line.includes(EXPECTED_BACKGROUND)));
-	assert.deepEqual(restoredLines.map(stripVTControlCharacters), tidyVisible);
+	assert.deepEqual(restoredLines.map(stripTerminalSequences), tidyVisible);
 	assert(restoredLines[0]?.startsWith(OSC133_ZONE_START));
+	assert(restoredLines[0]?.includes("\x1b_pi-accent-user-message:user\x07"));
 	assert(restoredLines.at(-1)?.startsWith(OSC133_SUFFIX));
 });

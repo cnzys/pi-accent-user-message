@@ -1,5 +1,8 @@
 import { UserMessageComponent, type ExtensionAPI, type Theme } from "@earendil-works/pi-coding-agent";
-import { installStickyUserMessage } from "./sticky-user-message.ts";
+import {
+	installStickyUserMessage,
+	markUserMessageLines,
+} from "./sticky-user-message.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
@@ -66,8 +69,9 @@ export function installUserMessageBackground(): void {
 	const wrappedRender = function (this: UserMessageComponent, width: number): readonly string[] {
 		const lines = originalRender.call(this, width);
 		const currentTheme = getCurrentTheme();
-		if (currentTheme?.name !== THEME_NAME) return lines;
-		return restoreUserMessageBackground(lines, currentTheme);
+		const restored =
+			currentTheme?.name === THEME_NAME ? restoreUserMessageBackground(lines, currentTheme) : lines;
+		return markUserMessageLines(restored);
 	};
 
 	proto.render = wrappedRender;

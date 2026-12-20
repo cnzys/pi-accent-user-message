@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { Theme } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme, Theme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import {
 	ScrollView,
 	TuiAltScreen,
@@ -13,9 +13,12 @@ import {
 	findScrolledUserMessage,
 	installStickyUserMessage,
 } from "../extensions/sticky-user-message.ts";
+import { installUserMessageBackground } from "../extensions/index.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const START = "\x1b]133;A\x07";
+const USER_MESSAGE_MARKER = "\x1b_pi-accent-user-message:user\x07";
+const USER_START = `${START}${USER_MESSAGE_MARKER}`;
 const END = "\x1b]133;B\x07\x1b]133;C\x07";
 
 interface RawMouseEvent {
@@ -37,13 +40,17 @@ type TestAltScreenPrototype = {
 const proto = TuiAltScreen.prototype as unknown as TestAltScreenPrototype;
 const originalComposite = proto.compositeScrollToEndIndicator;
 const originalMouse = proto.handleScrollToEndIndicatorMouseEvent;
+const originalUserRender = UserMessageComponent.prototype.render;
 const globals = globalThis as typeof globalThis & Record<symbol, unknown>;
 const originalTheme = globals[THEME_KEY];
 
 before(() => {
 	globals[THEME_KEY] = new Theme(
 		{
+			userMessageText: "#3b3f41",
+			borderMuted: "#538caf",
 			muted: "#697175",
+			dim: "#697175",
 			text: "#303030",
 			thinkingXhigh: "#705aae",
 		} as ConstructorParameters<typeof Theme>[0],
@@ -54,13 +61,16 @@ before(() => {
 		"truecolor",
 		{ name: "pi-accent-user-message-light", appearance: "light" },
 	);
+	installUserMessageBackground();
 	installStickyUserMessage();
+	installUserMessageBackground();
 	installStickyUserMessage();
 });
 
 after(() => {
 	proto.compositeScrollToEndIndicator = originalComposite;
 	proto.handleScrollToEndIndicatorMouseEvent = originalMouse;
+	UserMessageComponent.prototype.render = originalUserRender;
 	if (originalTheme === undefined) delete globals[THEME_KEY];
 	else globals[THEME_KEY] = originalTheme;
 });
@@ -117,26 +127,48 @@ function dispatchClick(tui: TuiAltScreen, x: number, y: number): void {
 
 test("finds only the newest user message whose start is above the viewport", () => {
 	const lines = [
-		`${START}first${END}`,
+		`${USER_START}first${END}`,
 		"reply",
-		`${START}second${END}`,
+		`${USER_START}second${END}`,
 		"reply",
-		`${START}third${END}`,
+		`${USER_START}third${END}`,
 	];
 	assert.deepEqual(findScrolledUserMessage(lines, 3), { startRow: 2, sourceLine: lines[2] });
 	assert.equal(findScrolledUserMessage(lines, 2), undefined, "a message at the viewport top stays uncovered");
 	assert.equal(findScrolledUserMessage(lines, 0), undefined);
 	assert.deepEqual(findScrolledUserMessage(lines, 99), { startRow: 4, sourceLine: lines[4] });
-	assert.equal(findScrolledUserMessage(["assistant only"], 1), undefined);
+	assert.equal(findScrolledUserMessage([`${START}assistant only${END}`], 1), undefined);
+});
+
+test("ignores assistant OSC 133 markers even when they are above or at the viewport top", () => {
+	const lines = [
+		`${USER_START}actual user request${END}`,
+		`${START}model reply first line${END}`,
+		"more model output",
+	];
+	assert.deepEqual(findScrolledUserMessage(lines, 1), {
+		startRow: 0,
+		sourceLine: lines[0],
+	});
+	assert.deepEqual(findScrolledUserMessage(lines, 2), {
+		startRow: 0,
+		sourceLine: lines[0],
+	});
+});
+
+test("adds the private role marker to real user message renders", () => {
+	const component = new UserMessageComponent("actual user", getMarkdownTheme(), 0);
+	const lines = component.render(40);
+	assert(lines[0]?.startsWith(USER_START));
 });
 
 test("pins the latest scrolled message, switches with scrolling, and clicks back to its start", () => {
 	const lines = [
-		`${START}first user${END}`,
-		"first reply 1",
+		`${USER_START}first user${END}`,
+		`${START}first model reply${END}`,
 		"first reply 2",
-		`${START}second user${END}`,
-		"second reply 1",
+		`${USER_START}second user${END}`,
+		`${START}second model reply${END}`,
 		"second reply 2",
 		"second reply 3",
 		"second reply 4",
@@ -147,6 +179,7 @@ test("pins the latest scrolled message, switches with scrolling, and clicks back
 	];
 	const { tui, scrollView } = createTranscript(lines);
 	assert.equal(click(tui), false, "nothing is pinned at scrollTop 0");
+	assert(!tui.getScreenLines()[0]?.includes(USER_MESSAGE_MARKER), "private markers never reach terminal output");
 	assert.equal(scrollView.scrollTop, 0);
 
 	scrollView.scrollTo(1);
@@ -159,6 +192,7 @@ test("pins the latest scrolled message, switches with scrolling, and clicks back
 	assert(visibleLine(pinned).includes("second user"));
 	assert(!visibleLine(pinned).includes("first user"));
 	assert(!pinned?.includes("\x1b]133;"));
+	assert(!pinned?.includes(USER_MESSAGE_MARKER));
 	assert(visibleWidth(pinned ?? "") <= terminalWidth(tui));
 
 	assert.equal(click(tui, 0, 1), false, "clicks outside the pinned row pass through");
@@ -174,7 +208,7 @@ test("pins the latest scrolled message, switches with scrolling, and clicks back
 
 test("hides the pinned row while another overlay is active and restores it afterwards", () => {
 	const lines = [
-		`${START}pinned user${END}`,
+		`${USER_START}pinned user${END}`,
 		"reply 1",
 		"reply 2",
 		"reply 3",
@@ -206,7 +240,7 @@ test("hides the pinned row while another overlay is active and restores it after
 
 test("fits wide user messages to the terminal without exceeding the row width", () => {
 	const lines = [
-		`${START}用户消息 user message 用户消息 user message${END}`,
+		`${USER_START}用户消息 user message 用户消息 user message${END}`,
 		...Array.from({ length: 10 }, (_, index) => `reply ${index}`),
 	];
 	const { tui, scrollView } = createTranscript(lines);
@@ -226,7 +260,7 @@ test("fits wide user messages to the terminal without exceeding the row width", 
 test("preserves the automatic scrollbar above the pinned row and its mouse handling", () => {
 	const lines = [
 		"intro",
-		`${START}scrollbar user${END}`,
+		`${USER_START}scrollbar user${END}`,
 		...Array.from({ length: 12 }, (_, index) => `reply ${index}`),
 	];
 	const { tui, scrollView } = createTranscript(lines, 6, { follow: "end", scrollbar: "auto" });
@@ -242,7 +276,7 @@ test("preserves the automatic scrollbar above the pinned row and its mouse handl
 
 test("keeps Pi's jump-to-latest indicator working alongside the pinned row", () => {
 	const lines = [
-		`${START}pinned user${END}`,
+		`${USER_START}pinned user${END}`,
 		...Array.from({ length: 12 }, (_, index) => `reply ${index}`),
 	];
 	const { tui, scrollView } = createTranscript(lines, 6, {
