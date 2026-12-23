@@ -1,13 +1,18 @@
 import { UserMessageComponent, type ExtensionAPI, type Theme } from "@earendil-works/pi-coding-agent";
 import {
+	getLifecycleState,
 	installStickyUserMessage,
+	isRenderingAltScreen,
 	markUserMessageLines,
+	uninstallStickyUserMessage,
 } from "./sticky-user-message.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
 const THEME_NAME = "pi-accent-user-message-light";
 const PATCH_STATE = Symbol.for("pi-accent-user-message:user-message-render-patch");
+// pi-tidy's wrapBoundaryRender skips functions carrying this marker.
+const GROUP_BOUNDARY_WRAPPER = Symbol.for("pi-toolbox:group-boundary");
 const OSC133_PREFIX_RE = /^(?:\x1b\]133;[ABC]\x07)+/;
 const OSC133_SUFFIX_RE = /(?:\x1b\]133;[ABC]\x07)+$/;
 const BG_FILL_RE = /\x1b\[48;[0-9;]*m|\x1b\[(?:4[0-7]|10[0-7])m/g;
@@ -53,11 +58,27 @@ export function restoreUserMessageBackground(
 	});
 }
 
+export function uninstallUserMessageBackground(): void {
+	const proto = UserMessageComponent.prototype as PatchedPrototype;
+	const patch = proto[PATCH_STATE];
+	if (!patch) return;
+	// Leave a third-party outer wrapper untouched; our inner wrapper is inert
+	// because session_shutdown deactivated the shared lifecycle box.
+	if (proto.render !== patch.wrappedRender) return;
+	proto.render = patch.originalRender;
+	delete proto[PATCH_STATE];
+}
+
 /**
  * Wrap the current renderer, which may already be pi-tidy's frame renderer.
  * Reload replaces our previous wrapper instead of stacking another copy.
  */
 export function installUserMessageBackground(): void {
+	const state = getLifecycleState();
+	state.active = true;
+	state.renderGeneration += 1;
+	const generation = state.renderGeneration;
+
 	const proto = UserMessageComponent.prototype as PatchedPrototype;
 	const previousPatch = proto[PATCH_STATE];
 	const currentRender = proto.render;
@@ -67,12 +88,20 @@ export function installUserMessageBackground(): void {
 		previousPatch?.wrappedRender === currentRender ? previousPatch.originalRender : currentRender;
 
 	const wrappedRender = function (this: UserMessageComponent, width: number): readonly string[] {
+		if (!state.active || state.renderGeneration !== generation) {
+			return originalRender.call(this, width);
+		}
 		const lines = originalRender.call(this, width);
 		const currentTheme = getCurrentTheme();
 		const restored =
 			currentTheme?.name === THEME_NAME ? restoreUserMessageBackground(lines, currentTheme) : lines;
-		return markUserMessageLines(restored);
+		// Private role markers are only needed inside fullscreen compositing;
+		// regular mode and exit restoration must never receive them.
+		return isRenderingAltScreen() ? markUserMessageLines(restored) : restored;
 	};
+	if ((originalRender as unknown as Record<symbol, unknown>)[GROUP_BOUNDARY_WRAPPER]) {
+		Object.assign(wrappedRender, { [GROUP_BOUNDARY_WRAPPER]: true });
+	}
 
 	proto.render = wrappedRender;
 	Object.defineProperty(proto, PATCH_STATE, {
@@ -88,5 +117,10 @@ export default function (pi: ExtensionAPI): void {
 	pi.on("session_start", () => {
 		installUserMessageBackground();
 		installStickyUserMessage();
+	});
+	pi.on("session_shutdown", () => {
+		getLifecycleState().active = false;
+		uninstallUserMessageBackground();
+		uninstallStickyUserMessage();
 	});
 }

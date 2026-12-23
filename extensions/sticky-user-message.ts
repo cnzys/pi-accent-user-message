@@ -8,6 +8,7 @@ import {
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const PATCH_STATE = Symbol.for("pi-accent-user-message:sticky-user-message-patch");
+const LIFECYCLE_KEY = Symbol.for("pi-accent-user-message:lifecycle-state");
 const OSC133_START_RE = /^\x1b\]133;A(?:\x07|\x1b\\)/;
 const OSC133_RE = /\x1b\]133;[ABC](?:\x07|\x1b\\)/g;
 // AssistantMessageComponent uses the same OSC 133 A marker as user messages.
@@ -62,6 +63,29 @@ interface RawMouseEvent {
 	release: boolean;
 }
 
+export interface LifecycleState {
+	active: boolean;
+	renderGeneration: number;
+	stickyGeneration: number;
+}
+
+/** Survives module re-evaluation on /reload so stale closures share one switch. */
+export function getLifecycleState(): LifecycleState {
+	const globals = globalThis as typeof globalThis & Record<symbol, LifecycleState | undefined>;
+	let state = globals[LIFECYCLE_KEY];
+	if (!state) {
+		state = { active: false, renderGeneration: 0, stickyGeneration: 0 };
+		globals[LIFECYCLE_KEY] = state;
+	}
+	return state;
+}
+
+let altScreenRenderDepth = 0;
+
+export function isRenderingAltScreen(): boolean {
+	return altScreenRenderDepth > 0;
+}
+
 type CompositeScrollIndicator = (
 	this: TuiAltScreen,
 	screen: string[],
@@ -70,6 +94,7 @@ type CompositeScrollIndicator = (
 ) => string[];
 
 type HandleScrollIndicatorMouse = (this: TuiAltScreen, event: RawMouseEvent) => boolean;
+type DoRender = (this: TuiAltScreen) => void;
 
 interface StickyTui {
 	hasOverlay(): boolean;
@@ -81,11 +106,14 @@ interface PatchState {
 	wrappedComposite: CompositeScrollIndicator;
 	originalMouse: HandleScrollIndicatorMouse;
 	wrappedMouse: HandleScrollIndicatorMouse;
+	originalDoRender: DoRender;
+	wrappedDoRender: DoRender;
 }
 
 type PatchedPrototype = {
 	compositeScrollToEndIndicator: CompositeScrollIndicator;
 	handleScrollToEndIndicatorMouseEvent: HandleScrollIndicatorMouse;
+	doRender: DoRender;
 	[PATCH_STATE]?: PatchState;
 };
 
@@ -114,14 +142,15 @@ function isUserMessageStart(line: string): boolean {
 	return OSC133_START_RE.test(line) && line.includes(USER_MESSAGE_MARKER);
 }
 
-function getUserMessageContentLine(lines: readonly string[], startRow: number): string {
-	const first = lines[startRow]!;
+function getUserMessageContentRow(lines: readonly string[], startRow: number): number {
+	const first = lines[startRow] ?? "";
 	const second = lines[startRow + 1];
-	if (second === undefined) return first;
+	if (second === undefined) return startRow;
 
-	const firstText = stripTerminalSequences(first).trimStart();
-	const secondText = stripTerminalSequences(second).trimStart();
-	const framedHeader = firstText.startsWith("╭") && secondText.startsWith("│");
+	const firstText = stripTerminalSequences(first).trim();
+	if (firstText === "") return startRow + 1;
+	const framedHeader =
+		firstText.startsWith("╭") && stripTerminalSequences(second).trimStart().startsWith("│");
 	let railHeader = false;
 	if (firstText.startsWith("─")) {
 		for (let row = startRow + 1; row < lines.length; row += 1) {
@@ -131,24 +160,26 @@ function getUserMessageContentLine(lines: readonly string[], startRow: number): 
 			break;
 		}
 	}
-	return framedHeader || railHeader ? second : first;
+	return framedHeader || railHeader ? startRow + 1 : startRow;
 }
 
-/** Find the newest user message whose first row has scrolled above the viewport. */
+/** Find the newest user message whose content row has scrolled above the viewport. */
 export function findScrolledUserMessage(
 	lines: readonly string[],
 	scrollTop: number,
 ): { startRow: number; sourceLine: string } | undefined {
 	if (!Number.isFinite(scrollTop) || scrollTop <= 0) return undefined;
 	const top = Math.trunc(scrollTop);
-	// Do not cover a message after jumping exactly to its beginning.
-	if (isUserMessageStart(lines[top] ?? "")) return undefined;
 
-	for (let row = Math.min(top - 1, lines.length - 1); row >= 0; row -= 1) {
-		const sourceLine = lines[row];
-		if (sourceLine !== undefined && isUserMessageStart(sourceLine)) {
-			return { startRow: row, sourceLine: getUserMessageContentLine(lines, row) };
-		}
+	for (let row = Math.min(top, lines.length - 1); row >= 0; row -= 1) {
+		const line = lines[row];
+		if (line === undefined || !isUserMessageStart(line)) continue;
+		const contentRow = getUserMessageContentRow(lines, row);
+		// Covering the viewport top is only useful once the content itself scrolled away.
+		if (top <= contentRow) return undefined;
+		const candidate = lines[contentRow] ?? lines[row];
+		if (candidate === undefined || stripTerminalSequences(candidate).trim() === "") return undefined;
+		return { startRow: row, sourceLine: candidate };
 	}
 	return undefined;
 }
@@ -195,11 +226,40 @@ function isPrimaryButtonPress(event: RawMouseEvent): boolean {
  * These are Pi 1.10.0 internal methods; keeping the patch here avoids a
  * permanent overlay that would steal focus or block fullscreen mode switches.
  */
+export function uninstallStickyUserMessage(): void {
+	const proto = TuiAltScreen.prototype as unknown as PatchedPrototype;
+	const patch = proto[PATCH_STATE];
+	if (!patch) return;
+	let allRestored = true;
+	if (proto.compositeScrollToEndIndicator === patch.wrappedComposite) {
+		proto.compositeScrollToEndIndicator = patch.originalComposite;
+	} else allRestored = false;
+	if (proto.handleScrollToEndIndicatorMouseEvent === patch.wrappedMouse) {
+		proto.handleScrollToEndIndicatorMouseEvent = patch.originalMouse;
+	} else allRestored = false;
+	if (proto.doRender === patch.wrappedDoRender) {
+		proto.doRender = patch.originalDoRender;
+	} else allRestored = false;
+	if (allRestored) delete proto[PATCH_STATE];
+}
+
 export function installStickyUserMessage(): void {
+	const state = getLifecycleState();
+	state.active = true;
+	state.stickyGeneration += 1;
+	const generation = state.stickyGeneration;
+
 	const proto = TuiAltScreen.prototype as unknown as PatchedPrototype;
 	const currentComposite = proto.compositeScrollToEndIndicator;
 	const currentMouse = proto.handleScrollToEndIndicatorMouseEvent;
-	if (typeof currentComposite !== "function" || typeof currentMouse !== "function") return;
+	const currentDoRender = proto.doRender;
+	if (
+		typeof currentComposite !== "function" ||
+		typeof currentMouse !== "function" ||
+		typeof currentDoRender !== "function"
+	) {
+		return;
+	}
 
 	const previousPatch = proto[PATCH_STATE];
 	const originalComposite =
@@ -208,10 +268,16 @@ export function installStickyUserMessage(): void {
 			: currentComposite;
 	const originalMouse =
 		previousPatch?.wrappedMouse === currentMouse ? previousPatch.originalMouse : currentMouse;
+	const originalDoRender =
+		previousPatch?.wrappedDoRender === currentDoRender
+			? previousPatch.originalDoRender
+			: currentDoRender;
 
 	const wrappedComposite: CompositeScrollIndicator = function (screen, layout, width) {
 		stickyRectangles.delete(this);
 		const originalScreen = stripUserMessageMarkers(originalComposite.call(this, screen, layout, width));
+		if (!state.active || state.stickyGeneration !== generation) return originalScreen;
+
 		const tui = this as unknown as StickyTui;
 		if (tui.hasOverlay()) return originalScreen;
 
@@ -251,6 +317,9 @@ export function installStickyUserMessage(): void {
 	};
 
 	const wrappedMouse: HandleScrollIndicatorMouse = function (event) {
+		if (!state.active || state.stickyGeneration !== generation) {
+			return originalMouse.call(this, event);
+		}
 		const rect = stickyRectangles.get(this);
 		if (
 			rect &&
@@ -266,14 +335,26 @@ export function installStickyUserMessage(): void {
 		return originalMouse.call(this, event);
 	};
 
+	const wrappedDoRender: DoRender = function (this: TuiAltScreen): void {
+		altScreenRenderDepth += 1;
+		try {
+			originalDoRender.call(this);
+		} finally {
+			altScreenRenderDepth -= 1;
+		}
+	};
+
 	proto.compositeScrollToEndIndicator = wrappedComposite;
 	proto.handleScrollToEndIndicatorMouseEvent = wrappedMouse;
+	proto.doRender = wrappedDoRender;
 	Object.defineProperty(proto, PATCH_STATE, {
 		value: {
 			originalComposite,
 			wrappedComposite,
 			originalMouse,
 			wrappedMouse,
+			originalDoRender,
+			wrappedDoRender,
 		} satisfies PatchState,
 		configurable: true,
 		writable: true,

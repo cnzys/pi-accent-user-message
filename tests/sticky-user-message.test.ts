@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { getMarkdownTheme, Theme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import {
 	ScrollView,
 	TuiAltScreen,
@@ -11,66 +11,59 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	findScrolledUserMessage,
-	installStickyUserMessage,
+	getLifecycleState,
 } from "../extensions/sticky-user-message.ts";
-import { installUserMessageBackground } from "../extensions/index.ts";
+import registerUserMessageBackground from "../extensions/index.ts";
+import {
+	createFakePi,
+	EXPECTED_BACKGROUND,
+	getScrollContentLines,
+	loadAccentTheme,
+	USER_MESSAGE_MARKER,
+} from "./test-helpers.ts";
 
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const START = "\x1b]133;A\x07";
-const USER_MESSAGE_MARKER = "\x1b_pi-accent-user-message:user\x07";
 const USER_START = `${START}${USER_MESSAGE_MARKER}`;
 const END = "\x1b]133;B\x07\x1b]133;C\x07";
+const STICKY_PATCH_KEY = Symbol.for("pi-accent-user-message:sticky-user-message-patch");
+const RENDER_PATCH_KEY = Symbol.for("pi-accent-user-message:user-message-render-patch");
 
-interface RawMouseEvent {
-	button: number;
-	x: number;
-	y: number;
-	release: boolean;
-}
-
-type TestAltScreenPrototype = {
+type TuiAltScreenPrototype = {
 	compositeScrollToEndIndicator: unknown;
-	handleScrollToEndIndicatorMouseEvent: (
-		this: TuiAltScreen,
-		event: RawMouseEvent,
-	) => boolean;
-	handleMouseEvent: (this: TuiAltScreen, event: RawMouseEvent) => void;
+	handleScrollToEndIndicatorMouseEvent: unknown;
+	doRender: unknown;
 };
 
-const proto = TuiAltScreen.prototype as unknown as TestAltScreenPrototype;
-const originalComposite = proto.compositeScrollToEndIndicator;
-const originalMouse = proto.handleScrollToEndIndicatorMouseEvent;
-const originalUserRender = UserMessageComponent.prototype.render;
+const proto = TuiAltScreen.prototype as unknown as TuiAltScreenPrototype;
+const savedDescriptors = [
+	...(["compositeScrollToEndIndicator", "handleScrollToEndIndicatorMouseEvent", "doRender", STICKY_PATCH_KEY].map(
+		(key) => ({ target: proto as object, key, descriptor: Object.getOwnPropertyDescriptor(proto, key) }),
+	)),
+	...(["render", RENDER_PATCH_KEY].map((key) => ({
+		target: UserMessageComponent.prototype as object,
+		key,
+		descriptor: Object.getOwnPropertyDescriptor(UserMessageComponent.prototype, key),
+	}))),
+];
 const globals = globalThis as typeof globalThis & Record<symbol, unknown>;
 const originalTheme = globals[THEME_KEY];
 
 before(() => {
-	globals[THEME_KEY] = new Theme(
-		{
-			userMessageText: "#3b3f41",
-			borderMuted: "#538caf",
-			muted: "#697175",
-			dim: "#697175",
-			text: "#303030",
-			thinkingXhigh: "#705aae",
-		} as ConstructorParameters<typeof Theme>[0],
-		{
-			userMessageBg: "#EBE7E4",
-			selectedBg: "#EBE7E4",
-		} as ConstructorParameters<typeof Theme>[1],
-		"truecolor",
-		{ name: "pi-accent-user-message-light", appearance: "light" },
-	);
-	installUserMessageBackground();
-	installStickyUserMessage();
-	installUserMessageBackground();
-	installStickyUserMessage();
+	globals[THEME_KEY] = loadAccentTheme();
+	const fake = createFakePi();
+	registerUserMessageBackground(fake.pi);
+	fake.emitSessionStart();
+	// Re-install to exercise idempotent wrapping from the outset.
+	fake.emitSessionStart();
 });
 
 after(() => {
-	proto.compositeScrollToEndIndicator = originalComposite;
-	proto.handleScrollToEndIndicatorMouseEvent = originalMouse;
-	UserMessageComponent.prototype.render = originalUserRender;
+	getLifecycleState().active = false;
+	for (const { target, key, descriptor } of savedDescriptors.reverse()) {
+		if (descriptor) Object.defineProperty(target, key, descriptor);
+		else delete (target as Record<string | symbol, unknown>)[key];
+	}
 	if (originalTheme === undefined) delete globals[THEME_KEY];
 	else globals[THEME_KEY] = originalTheme;
 });
@@ -84,11 +77,16 @@ function createTranscript(
 		scrollToEndIndicator?: () => string;
 	} = {},
 ) {
+	const writes: string[] = [];
 	const terminal = {
 		columns: 32,
 		rows: height,
-		write(_data: string): void {},
+		write(data: string): void {
+			writes.push(data);
+		},
 		hideCursor(): void {},
+		showCursor(): void {},
+		stop(): void {},
 	} as unknown as Terminal;
 	const tui = new TuiAltScreen(terminal, undefined, undefined, {
 		scrollToEndIndicator: options.scrollToEndIndicator,
@@ -105,24 +103,33 @@ function createTranscript(
 	tui.setLayoutRoot(scrollView);
 	(tui as unknown as { altScreenActive: boolean }).altScreenActive = true;
 	tui.renderNow();
-	return { tui, scrollView };
+	return { tui, scrollView, writes };
 }
 
-function click(tui: TuiAltScreen, x = 0, y = 0): boolean {
-	return proto.handleScrollToEndIndicatorMouseEvent.call(tui, {
-		button: 0,
-		x,
-		y,
-		release: false,
-	});
+function viewportInput(tui: TuiAltScreen, data: string): { consume?: boolean } | undefined {
+	return (tui as unknown as { handleViewportInput(input: string): { consume?: boolean } | undefined })
+		.handleViewportInput(data);
+}
+
+function press(tui: TuiAltScreen, x = 0, y = 0): { consume?: boolean } | undefined {
+	return viewportInput(tui, `\x1b[<0;${x + 1};${y + 1}M`);
+}
+
+function release(tui: TuiAltScreen, x = 0, y = 0): void {
+	viewportInput(tui, `\x1b[<0;${x + 1};${y + 1}m`);
+}
+
+function clickAt(tui: TuiAltScreen, x: number, y: number): void {
+	press(tui, x, y);
+	release(tui, x, y);
 }
 
 function visibleLine(line: string | undefined): string {
 	return stripVTControlCharacters(line ?? "");
 }
 
-function dispatchClick(tui: TuiAltScreen, x: number, y: number): void {
-	proto.handleMouseEvent.call(tui, { button: 0, x, y, release: false });
+function terminalWidth(tui: TuiAltScreen): number {
+	return tui.terminal.columns;
 }
 
 test("finds only the newest user message whose start is above the viewport", () => {
@@ -156,10 +163,84 @@ test("ignores assistant OSC 133 markers even when they are above or at the viewp
 	});
 });
 
-test("adds the private role marker to real user message renders", () => {
+test("handles native paddingY=1 leading blank row in findScrolledUserMessage", () => {
+	const lines = [
+		`${START}${USER_MESSAGE_MARKER}\x1b[48;2;235;231;228m          \x1b[49m`,
+		"\x1b[48;2;235;231;228m native body text   \x1b[49m",
+		`\x1b[48;2;235;231;228m          \x1b[49m${END}`,
+		...Array.from({ length: 10 }, (_, i) => `reply ${i}`),
+	];
+	assert.equal(findScrolledUserMessage(lines, 0), undefined);
+	assert.equal(findScrolledUserMessage(lines, 1), undefined, "viewport top on content row stays unpinned");
+	assert.equal(findScrolledUserMessage(lines, 1.8), undefined, "fractional scrollTop truncates to 1");
+	assert.deepEqual(findScrolledUserMessage(lines, 2), { startRow: 0, sourceLine: lines[1] });
+
+	const blankDegenerate = [
+		`${START}${USER_MESSAGE_MARKER}\x1b[48;2;235;231;228m   \x1b[49m`,
+		"\x1b[48;2;235;231;228m    \x1b[49m",
+		"reply",
+	];
+	assert.equal(findScrolledUserMessage(blankDegenerate, 2), undefined, "never pin an all-blank block");
+
+	const singleTextRow = [`${USER_START}single line body${END}`, "reply"];
+	assert.deepEqual(findScrolledUserMessage(singleTextRow, 1), {
+		startRow: 0,
+		sourceLine: singleTextRow[0],
+	});
+});
+
+test("marks private role only in fullscreen layout, never in direct render", () => {
 	const component = new UserMessageComponent("actual user", getMarkdownTheme(), 0);
-	const lines = component.render(40);
-	assert(lines[0]?.startsWith(USER_START));
+	const direct = component.render(40);
+	assert(direct[0]?.startsWith(START));
+	assert(!direct.some((line) => line.includes(USER_MESSAGE_MARKER)));
+
+	const { tui } = createTranscript([]);
+	// Re-mount the real component so its render runs inside doRender.
+	tui.setLayoutRoot(
+		new ScrollView(
+			{ render: (w: number) => component.render(w), invalidate() {} },
+			{ primary: true, follow: "none" },
+		),
+	);
+	tui.renderNow(true);
+	assert(getScrollContentLines(tui)?.[0]?.startsWith(USER_START));
+});
+
+test("pins native paddingY=1 message only after its text row scrolls off and jumps to block start", () => {
+	const component = new UserMessageComponent("native user text", getMarkdownTheme(), 1);
+	const replies = Array.from({ length: 20 }, (_, index) => `reply line ${index}`);
+	const { tui } = createTranscript([], 6);
+	const document: Component = {
+		render: (width: number) => [...component.render(width), ...replies],
+		invalidate(): void {},
+	};
+	const scrollView = new ScrollView(document, { primary: true, follow: "none" });
+	tui.setLayoutRoot(scrollView);
+	tui.renderNow(true);
+	const primary = scrollView;
+	primary.scrollTo(1);
+	tui.renderNow();
+	// scrollTop=1 lands on the content row; no pinned bar covers it and clicking does not jump.
+	assert(visibleLine(tui.getScreenLines()[0]).includes("native user text"));
+	assert.deepEqual(press(tui, 4, 0), { consume: true });
+	assert.equal(primary.scrollTop, 1, "no pinned rectangle exists at scrollTop 1");
+	release(tui, 4, 0);
+
+	primary.scrollTo(2);
+	tui.renderNow();
+	assert(visibleLine(tui.getScreenLines()[0]).includes("native user text"), "pinned bar shows text row");
+	assert(tui.getScreenLines().every((line) => !line.includes(USER_MESSAGE_MARKER)));
+
+	assert.deepEqual(press(tui, 4, 0), { consume: true });
+	assert.equal(primary.scrollTop, 0, "press jumps to message block startRow 0");
+	release(tui, 4, 0);
+	assert.equal(primary.scrollTop, 0, "release does not move scroll again");
+	tui.renderNow();
+	assert.equal(visibleLine(tui.getScreenLines()[0]).trim(), "", "block start row is native blank line");
+	press(tui, 4, 0);
+	assert.equal(primary.scrollTop, 0, "pinned bar hidden after jumping back");
+	release(tui, 4, 0);
 });
 
 test("pins the latest scrolled message, switches with scrolling, and clicks back to its start", () => {
@@ -177,10 +258,12 @@ test("pins the latest scrolled message, switches with scrolling, and clicks back
 		"second reply 7",
 		"second reply 8",
 	];
-	const { tui, scrollView } = createTranscript(lines);
-	assert.equal(click(tui), false, "nothing is pinned at scrollTop 0");
+	const { tui, scrollView, writes } = createTranscript(lines);
+	press(tui, 0, 0);
+	assert.equal(scrollView.scrollTop, 0, "nothing is pinned at scrollTop 0");
+	release(tui, 0, 0);
 	assert(!tui.getScreenLines()[0]?.includes(USER_MESSAGE_MARKER), "private markers never reach terminal output");
-	assert.equal(scrollView.scrollTop, 0);
+	assert(!writes.join("").includes(USER_MESSAGE_MARKER));
 
 	scrollView.scrollTo(1);
 	tui.renderNow();
@@ -195,15 +278,23 @@ test("pins the latest scrolled message, switches with scrolling, and clicks back
 	assert(!pinned?.includes(USER_MESSAGE_MARKER));
 	assert(visibleWidth(pinned ?? "") <= terminalWidth(tui));
 
-	assert.equal(click(tui, 0, 1), false, "clicks outside the pinned row pass through");
+	// Non-pinned row click passes through without moving scroll.
+	clickAt(tui, 0, 1);
 	assert.equal(scrollView.scrollTop, 5);
-	assert.equal(click(tui, 4, 0), true);
-	assert.equal(scrollView.scrollTop, 3, "click jumps exactly to the original message start");
-
 	tui.renderNow();
+
+	// Pinned row click jumps on press; release does not trigger underlying click/scroll.
+	const result = press(tui, 4, 0);
+	assert.deepEqual(result, { consume: true });
+	assert.equal(scrollView.scrollTop, 3, "press immediately jumps to original message startRow");
+	release(tui, 4, 0);
+	tui.renderNow();
+	assert.equal(scrollView.scrollTop, 3, "scrollTop does not change on release");
+
 	assert(visibleLine(tui.getScreenLines()[0]).includes("second user"));
-	assert.equal(click(tui, 4, 0), false, "the jumped-to message is not covered by another pinned bar");
-	assert.equal(scrollView.scrollTop, 3);
+	press(tui, 4, 0);
+	assert.equal(scrollView.scrollTop, 3, "the jumped-to message is not covered by another pinned bar");
+	release(tui, 4, 0);
 });
 
 test("pins pi-tidy's second content row while keeping the jump target at the message start", () => {
@@ -221,8 +312,9 @@ test("pins pi-tidy's second content row while keeping the jump target at the mes
 	assert(!pinned.includes("00:13"));
 	assert(!pinned.includes("copy"));
 
-	assert.equal(click(tui), true);
+	press(tui);
 	assert.equal(scrollView.scrollTop, 0);
+	release(tui);
 });
 
 test("pins the second row for pi-tidy rail headers as well", () => {
@@ -240,8 +332,9 @@ test("pins the second row for pi-tidy rail headers as well", () => {
 	assert(!pinned.includes("00:01"));
 	assert(!pinned.includes("copy"));
 
-	assert.equal(click(tui), true);
+	press(tui);
 	assert.equal(scrollView.scrollTop, 0);
+	release(tui);
 });
 
 test("hides the pinned row while another overlay is active and restores it afterwards", () => {
@@ -256,7 +349,7 @@ test("hides the pinned row while another overlay is active and restores it after
 		"reply 7",
 	];
 	const { tui, scrollView } = createTranscript(lines);
-	scrollView.scrollTo(3);
+	scrollView.scrollTo(2);
 	tui.renderNow();
 	assert(visibleLine(tui.getScreenLines()[0]).includes("pinned user"));
 
@@ -265,15 +358,19 @@ test("hides the pinned row while another overlay is active and restores it after
 		{ nonCapturing: true },
 	);
 	tui.renderNow();
-	assert(!visibleLine(tui.getScreenLines()[0]).includes("pinned user"));
-	assert.equal(click(tui), false);
-	assert.equal(scrollView.scrollTop, 2);
+	assert(!visibleLine(tui.getScreenLines()[0]).startsWith("pinned user"));
+	// Click at the former pinned bar position: overlay/pinned suppression prevents a jump to 0.
+	const beforeOverlayClick = scrollView.scrollTop;
+	clickAt(tui, 0, 0);
+	tui.renderNow();
+	assert.equal(scrollView.scrollTop, beforeOverlayClick, "clicking fixed bar position under overlay must not jump");
 
 	overlay.hide();
 	tui.renderNow();
 	assert(visibleLine(tui.getScreenLines()[0]).includes("pinned user"));
-	assert.equal(click(tui), true);
+	press(tui);
 	assert.equal(scrollView.scrollTop, 0);
+	release(tui);
 });
 
 test("fits wide user messages to the terminal without exceeding the row width", () => {
@@ -308,7 +405,8 @@ test("preserves the automatic scrollbar above the pinned row and its mouse handl
 	assert(pinned.includes("scrollbar user"));
 	assert(/[│┃█]$/.test(pinned), `the scrollbar should remain visible: ${JSON.stringify(pinned)}`);
 
-	dispatchClick(tui, terminalWidth(tui) - 1, 0);
+	clickAt(tui, terminalWidth(tui) - 1, 0);
+	tui.renderNow();
 	assert.equal(scrollView.scrollTop, 0, "the top scrollbar cell scrolls instead of jumping to the user message");
 });
 
@@ -325,11 +423,13 @@ test("keeps Pi's jump-to-latest indicator working alongside the pinned row", () 
 	tui.renderNow();
 	assert(scrollView.scrollTop < lines.length - 6);
 
-	dispatchClick(tui, Math.floor(terminalWidth(tui) / 2), 5);
+	clickAt(tui, Math.floor(terminalWidth(tui) / 2), 5);
 	assert.equal(scrollView.scrollTop, lines.length - 6);
 	assert.equal(scrollView.isFollowingEnd, true);
 });
 
-function terminalWidth(tui: TuiAltScreen): number {
-	return tui.terminal.columns;
-}
+test("real accent theme fixture background matches expected sequence", () => {
+	const theme = loadAccentTheme();
+	assert.equal(theme.name, "pi-accent-user-message-light");
+	assert(theme.bg("userMessageBg", "x").includes(EXPECTED_BACKGROUND));
+});
